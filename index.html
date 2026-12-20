@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhishGuard – check a link before you click</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#f3f1ec; --ink:#1b2430; --muted:#5b6673; --line:#cfd3d8;
+  --safe:#1f7a5a; --warn:#b87400; --bad:#b3261e; --state:var(--muted);
+  --surface:#ffffff;
+}
+@media (prefers-color-scheme:dark){
+  :root{--paper:#14181f;--ink:#e8eaee;--muted:#9aa4b2;--line:#2c3440;--surface:#1b212b;
+        --safe:#4cc79a;--warn:#e8b04a;--bad:#ff6b60}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);
+  font:400 17px/1.55 "Bricolage Grotesque",system-ui,sans-serif;
+  padding:env(safe-area-inset-top) 20px 40px}
+main{max-width:680px;margin:0 auto;padding-top:9vh}
+h1{font-size:clamp(2.4rem,8vw,4.2rem);line-height:1;margin:0 0 14px;font-weight:800;letter-spacing:-.03em}
+p.lede{margin:0 0 32px;color:var(--muted);max-width:46ch}
+label{display:block;font-weight:700;margin-bottom:8px}
+.field{display:flex;gap:10px}
+input{flex:1;min-width:0;font:inherit;padding:14px 16px;border:2px solid var(--ink);
+  background:var(--surface);color:var(--ink);border-radius:4px}
+input:focus-visible,button:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
+button{font:inherit;font-weight:700;padding:14px 20px;border:2px solid var(--ink);
+  background:var(--ink);color:var(--paper);border-radius:4px;cursor:pointer}
+#result{margin-top:36px;border:2px solid var(--state);border-radius:4px;background:var(--surface);
+  overflow:hidden;display:none}
+#result.show{display:block}
+.head{display:flex;align-items:baseline;justify-content:space-between;gap:16px;
+  padding:18px 20px;border-bottom:2px solid var(--state)}
+.verdict{font-size:1.8rem;font-weight:800;color:var(--state);text-transform:capitalize;letter-spacing:-.02em}
+.score{font-weight:700;color:var(--state)}
+.meter{height:8px;background:var(--line)}
+.meter i{display:block;height:100%;width:0;background:var(--state);transition:width .35s ease}
+.body{padding:18px 20px}
+.host{margin:0 0 12px;color:var(--muted);word-break:break-all}
+ul{margin:0;padding-left:20px}
+li{margin:6px 0}
+.foot{padding:0 20px 18px;color:var(--muted);font-size:.9rem}
+.err{color:var(--bad);margin-top:16px}
+@media (max-width:480px){.field{flex-direction:column}}
+@media (prefers-reduced-motion:reduce){.meter i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Check a link before you click it.</h1>
+  <p class="lede">Paste a web address from a message, email or ad. The result updates as you type.</p>
+
+  <label for="url">Web address</label>
+  <div class="field">
+    <input id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
+           placeholder="paypa1-secure-login.top/verify">
+    <button id="go" type="button">Check link</button>
+  </div>
+  <div id="error" class="err" role="alert"></div>
+
+  <section id="result" aria-live="polite">
+    <div class="head"><span class="verdict" id="verdict"></span><span class="score" id="score"></span></div>
+    <div class="meter"><i id="bar"></i></div>
+    <div class="body"><p class="host" id="host"></p><ul id="reasons"></ul></div>
+    <div class="foot" id="foot"></div>
+  </section>
+</main>
+
+<script>
+// After deploying the backend, replace with its URL (e.g. https://phishguard-api.onrender.com)
+const API = "http://localhost:5000";
+
+const $ = id => document.getElementById(id);
+const input = $("url"), result = $("result");
+let timer, controller;
+
+const colors = {"likely safe":"--safe", suspicious:"--warn", dangerous:"--bad", invalid:"--muted"};
+
+async function check() {
+  const value = input.value.trim();
+  $("error").textContent = "";
+  if (value.length < 4) { result.classList.remove("show"); return; }
+
+  controller?.abort();                 // cancel the previous in-flight request
+  controller = new AbortController();
+  try {
+    const res = await fetch(`${API}/api/check`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url: value}),
+      signal: controller.signal
+    });
+    if (!res.ok) throw new Error((await res.json()).error || "Request failed");
+    render(await res.json());
+  } catch (e) {
+    if (e.name === "AbortError") return;
+    $("error").textContent = "Could not reach the checker. Make sure the backend is running at " + API + ".";
+  }
+}
+
+function render(d) {
+  const c = `var(${colors[d.verdict] || "--muted"})`;
+  result.style.setProperty("--state", c);
+  $("verdict").textContent = d.verdict;
+  $("score").textContent = `Risk ${d.score}/100`;
+  $("bar").style.width = d.score + "%";
+  $("host").textContent = d.registered_domain ? `Real site: ${d.registered_domain}` : "";
+  const ul = $("reasons"); ul.innerHTML = "";
+  d.reasons.forEach(r => { const li = document.createElement("li"); li.textContent = r; ul.appendChild(li); });
+  $("foot").textContent = d.feed_checked
+    ? "Also checked against Google Safe Browsing."
+    : "Pattern checks only. This is a guide, not a guarantee. If unsure, do not enter passwords or payment details.";
+  result.classList.add("show");
+}
+
+// Real-time: check 350 ms after the person stops typing
+input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(check, 350); });
+$("go").addEventListener("click", check);
+input.addEventListener("keydown", e => { if (e.key === "Enter") check(); });
+</script>
+</body>
+</html>
